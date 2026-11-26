@@ -44,7 +44,7 @@ A few things worth knowing:
 - `executeInBook` matches in price-time priority (best price, then oldest order). Pass a `FillCallback` to see each fill.
 - What it can't fill is dropped, not rested (immediate-or-cancel). To rest a limit order, add the remainder with `addOrderToBook`. For a market order, use `INFINITY` / `-INFINITY` as the limit.
 
-**Python**: no dependencies, Python 3.9+:
+**Python**: no dependencies, Python 3.10+:
 
 ```python
 from lob import LimitOrderBook, Order
