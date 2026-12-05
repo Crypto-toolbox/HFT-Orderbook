@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sys
 
 from Cython.Build import cythonize
 from setuptools import Extension, setup
@@ -21,7 +20,7 @@ source_files = [
     "src/book.c",
 ]
 
-compile_args = ["/W4"] if os.name == "nt" and sys.platform.startswith("win") else ["-Wall", "-Wextra"]
+compile_args = ["/W4"] if os.name == "nt" else ["-Wall", "-Wextra"]
 
 ext_modules = [
     Extension(
@@ -29,8 +28,6 @@ ext_modules = [
         ["_hftlob.pyx", *source_files],
         include_dirs=[SRC_DIR, ROOT],
         extra_compile_args=compile_args,
-        extra_link_args=[],
-        language="c",
     )
 ]
 
@@ -41,6 +38,6 @@ setup(
     ext_modules=cythonize(
         ext_modules,
         compiler_directives={"language_level": 3},
-        include_path=[SRC_DIR, ROOT],
+        include_path=[ROOT],
     ),
 )

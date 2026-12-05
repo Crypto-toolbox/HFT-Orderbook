@@ -195,37 +195,27 @@ removeOrderFromBook(Book *book, OrderId id){
     return 1;
 }
 
-int
-replaceOrderInBook(Book *book, OrderId id, double shares, double price){
-    /**
-     * Change an order's size and/or price.
-     *
-     * - shares <= 0 cancels the order (like removeOrderFromBook).
-     * - A size-only change is applied in place; the order keeps its spot
-     *   in the queue.
-     * - A price change moves the order to the back of its new price level.
-     *   The Order pointer stays the same.
-     *
-     * Returns 1 on success, 0 if the order is not in the book, -1 if the
-     * price is NaN or memory runs out (the order is then left unchanged).
-     */
-    Order *order = getOrderFromBook(book, id);
+static int
+replaceOrderOnSide(Book *book, Order *order, unsigned side,
+                   double shares, double price){
     Limit *oldLimit;
     Limit *newLimit;
+    unsigned oldSide;
 
-    if(order == NULL){
-        return 0;
+    if(side != HFTLOB_BUY && side != HFTLOB_SELL){
+        return -1;
     }
     if(!(shares > 0)){
-        return removeOrderFromBook(book, id);
+        return removeOrderFromBook(book, order->id);
     }
     if(isnan(price)){
         return -1;
     }
     price = normalisePrice(price);
     oldLimit = order->parentLimit;
+    oldSide = order->buyOrSell;
 
-    if(price == order->limit){
+    if(side == oldSide && price == order->limit){
         double diff = shares - order->shares;
         order->shares = shares;
         oldLimit->size += diff;
@@ -233,16 +223,55 @@ replaceOrderInBook(Book *book, OrderId id, double shares, double price){
         return 1;
     }
 
-    newLimit = getOrCreateLimit(book, order->buyOrSell, price);
+    newLimit = getOrCreateLimit(book, side, price);
     if(newLimit == NULL){
         return -1;
     }
-    removeOrder(order);
-    dropLimitIfEmpty(book, order->buyOrSell, oldLimit);
+    if(removeOrder(order) != 1){
+        dropLimitIfEmpty(book, side, newLimit);
+        return -2;
+    }
+    dropLimitIfEmpty(book, oldSide, oldLimit);
+    order->buyOrSell = side;
     order->shares = shares;
     order->limit = price;
     pushOrder(newLimit, order);
     return 1;
+}
+
+int
+replaceOrderInBookOnSide(Book *book, OrderId id, unsigned side,
+                         double shares, double price){
+    /**
+     * Change an order's side, size, and/or price without replacing its Order.
+     * The destination level is prepared before the order is detached, so
+     * invalid parameters or allocation failure leave the order unchanged.
+     *
+     * Size-only changes retain queue position. Side or price changes move the
+     * order to the back of the destination level's queue.
+     *
+     * Returns 1 on success, 0 if the order is not in the book, -1 if the
+     * side/price is invalid or memory runs out, and -2 if the order cannot
+     * be detached from its current queue.
+     */
+    Order *order = getOrderFromBook(book, id);
+    if(order == NULL){
+        return 0;
+    }
+    return replaceOrderOnSide(book, order, side, shares, price);
+}
+
+int
+replaceOrderInBook(Book *book, OrderId id, double shares, double price){
+    /**
+     * Change an order's size and/or price, preserving its side.
+     * See replaceOrderInBookOnSide() for the return contract.
+     */
+    Order *order = getOrderFromBook(book, id);
+    if(order == NULL){
+        return 0;
+    }
+    return replaceOrderOnSide(book, order, order->buyOrSell, shares, price);
 }
 
 double
@@ -331,51 +360,36 @@ getBestAsk(const Book *book){
 }
 
 static size_t
-countLevelSnapshots(const Limit *node){
-    if(node == NULL){
-        return 0;
-    }
-    return 1 + countLevelSnapshots(node->leftChild)
-             + countLevelSnapshots(node->rightChild);
-}
-
-static size_t
 appendLevelSnapshots(const Limit *node, unsigned buyOrSell,
                     LevelSnapshot *out, size_t maxLevels, size_t offset){
     size_t count = offset;
-    if(node == NULL || out == NULL || maxLevels == 0 || count >= maxLevels){
+    const Limit *firstChild;
+    const Limit *secondChild;
+
+    if(node == NULL || count >= maxLevels){
         return count;
     }
 
     if(buyOrSell == HFTLOB_BUY){
-        count = appendLevelSnapshots(node->rightChild, buyOrSell, out,
-                                    maxLevels, count);
-        if(count < maxLevels){
-            out[count].price = node->limitPrice;
-            out[count].size = node->size;
-            out[count].totalVolume = node->totalVolume;
-            out[count].orderCount = node->orderCount;
-            count++;
-        }
-        if(count < maxLevels){
-            count = appendLevelSnapshots(node->leftChild, buyOrSell, out,
-                                        maxLevels, count);
-        }
+        firstChild = node->rightChild;
+        secondChild = node->leftChild;
     }
     else{
-        count = appendLevelSnapshots(node->leftChild, buyOrSell, out,
-                                    maxLevels, count);
-        if(count < maxLevels){
-            out[count].price = node->limitPrice;
-            out[count].size = node->size;
-            out[count].totalVolume = node->totalVolume;
-            out[count].orderCount = node->orderCount;
-            count++;
-        }
-        if(count < maxLevels){
-            count = appendLevelSnapshots(node->rightChild, buyOrSell, out,
-                                        maxLevels, count);
-        }
+        firstChild = node->leftChild;
+        secondChild = node->rightChild;
+    }
+
+    count = appendLevelSnapshots(firstChild, buyOrSell, out, maxLevels, count);
+    if(count < maxLevels){
+        out[count].price = node->limitPrice;
+        out[count].size = node->size;
+        out[count].totalVolume = node->totalVolume;
+        out[count].orderCount = node->orderCount;
+        count++;
+    }
+    if(count < maxLevels){
+        count = appendLevelSnapshots(secondChild, buyOrSell, out,
+                                     maxLevels, count);
     }
     return count;
 }
@@ -395,27 +409,15 @@ getLevelsSnapshot(const Book *book, unsigned buyOrSell,
         return 0;
     }
     if(out == NULL){
-        return countLevelSnapshots(tree->rightChild);
+        return buyOrSell == HFTLOB_BUY
+            ? book->buyLimits.size
+            : book->sellLimits.size;
     }
     if(maxLevels == 0){
         return 0;
     }
     return appendLevelSnapshots(tree->rightChild, buyOrSell, out,
                                 maxLevels, count);
-}
-
-static size_t
-countOrdersInLimit(const Limit *limit){
-    const Order *order;
-    size_t count = 0;
-
-    if(limit == NULL){
-        return 0;
-    }
-    for(order = limit->tailOrder; order != NULL; order = order->prevOrder){
-        count++;
-    }
-    return count;
 }
 
 size_t
@@ -434,7 +436,7 @@ getLevelOrderSnapshots(const Book *book, unsigned buyOrSell, double price,
         return 0;
     }
     if(out == NULL){
-        return countOrdersInLimit(limit);
+        return (size_t)limit->orderCount;
     }
     if(maxOrders == 0){
         return 0;

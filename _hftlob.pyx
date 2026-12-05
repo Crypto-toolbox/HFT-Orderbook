@@ -13,18 +13,31 @@ cdef inline hftlob.OrderId _validate_uid(object value, str name):
         raise TypeError(f"{name} must be an integer, not bool")
     if not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
-    value = int(value)
     if value < 0 or value > _UINT64_MAX:
         raise ValueError(f"{name} must be in the unsigned 64-bit range")
     return <hftlob.OrderId>value
 
 
+cdef inline unsigned _side(bint is_bid):
+    return hftlob.HFTLOB_BUY if is_bid else hftlob.HFTLOB_SELL
+
+
+cdef inline dict _limit_dict(hftlob.Limit *level):
+    return {
+        "price": level.limitPrice,
+        "size": level.size,
+        "total_volume": level.totalVolume,
+        "order_count": level.orderCount,
+    }
+
+
 cdef class BookHandle:
     cdef hftlob.Book *_book
 
-    cdef void _require_live_book(self) except *:
+    cdef int _require_live_book(self) except -1:
         if self._book == NULL:
             raise RuntimeError("book is closed")
+        return 0
 
     def __cinit__(self):
         self._book = hftlob.createBook()
@@ -46,7 +59,7 @@ cdef class BookHandle:
         self._require_live_book()
         cdef hftlob.OrderId oid
         cdef hftlob.Order *order
-        cdef unsigned side = hftlob.HFTLOB_BUY if is_bid else hftlob.HFTLOB_SELL
+        cdef unsigned side = _side(is_bid)
 
         oid = _validate_uid(order_id, "order_id")
         order = hftlob.addOrderToBook(self._book, oid, side, shares, price)
@@ -76,7 +89,7 @@ cdef class BookHandle:
         cdef hftlob.OrderId oid
 
         oid = _validate_uid(order_id, "order_id")
-        return bool(hftlob.removeOrderFromBook(self._book, oid))
+        return hftlob.removeOrderFromBook(self._book, oid) != 0
 
     cpdef int replace_order(self, object order_id, double shares, double price):
         self._require_live_book()
@@ -85,29 +98,29 @@ cdef class BookHandle:
         oid = _validate_uid(order_id, "order_id")
         return hftlob.replaceOrderInBook(self._book, oid, shares, price)
 
+    cpdef int replace_order_on_side(self, object order_id, bint is_bid,
+                                    double shares, double price):
+        self._require_live_book()
+        cdef hftlob.OrderId oid
+
+        oid = _validate_uid(order_id, "order_id")
+        return hftlob.replaceOrderInBookOnSide(
+            self._book, oid, _side(is_bid), shares, price
+        )
+
     cpdef object best_bid(self):
         self._require_live_book()
         cdef hftlob.Limit *level = hftlob.getBestBid(self._book)
         if level == NULL:
             return None
-        return {
-            "price": level.limitPrice,
-            "size": level.size,
-            "total_volume": level.totalVolume,
-            "order_count": level.orderCount,
-        }
+        return _limit_dict(level)
 
     cpdef object best_ask(self):
         self._require_live_book()
         cdef hftlob.Limit *level = hftlob.getBestAsk(self._book)
         if level == NULL:
             return None
-        return {
-            "price": level.limitPrice,
-            "size": level.size,
-            "total_volume": level.totalVolume,
-            "order_count": level.orderCount,
-        }
+        return _limit_dict(level)
 
     cpdef levels(self, bint is_bid, size_t max_levels=64):
         self._require_live_book()
@@ -115,7 +128,7 @@ cdef class BookHandle:
         cdef size_t count
         cdef size_t requested
         cdef size_t i
-        cdef unsigned side = hftlob.HFTLOB_BUY if is_bid else hftlob.HFTLOB_SELL
+        cdef unsigned side = _side(is_bid)
         cdef list result = []
 
         if max_levels == 0:
@@ -148,7 +161,7 @@ cdef class BookHandle:
     cpdef object get_level_orders(self, bint is_bid, double price):
         self._require_live_book()
         cdef hftlob.OrderSnapshot *snap = NULL
-        cdef unsigned side = hftlob.HFTLOB_BUY if is_bid else hftlob.HFTLOB_SELL
+        cdef unsigned side = _side(is_bid)
         cdef size_t count
         cdef size_t i
         cdef list result = []

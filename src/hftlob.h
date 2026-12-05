@@ -194,8 +194,17 @@ addOrderToBook(Book *book, OrderId id, unsigned buyOrSell,
 int
 removeOrderFromBook(Book *book, OrderId id);
 
+/*
+ * Replacement return codes: 1 success, 0 if id is absent, -1 for invalid
+ * parameters or allocation failure, and -2 if queue detachment fails.
+ * Failure results leave the existing order in its original queue.
+ */
 int
 replaceOrderInBook(Book *book, OrderId id, double shares, double price);
+
+int
+replaceOrderInBookOnSide(Book *book, OrderId id, unsigned buyOrSell,
+                         double shares, double price);
 
 double
 executeInBook(Book *book, unsigned aggressorSide, double shares,

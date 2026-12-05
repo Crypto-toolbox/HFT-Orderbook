@@ -54,7 +54,10 @@ cdef extern from "hftlob.h":
     Order *addOrderToBook(Book *book, OrderId id, unsigned buyOrSell,
                           double shares, double price)
     int removeOrderFromBook(Book *book, OrderId id)
+    # 1 success, 0 missing UID, -1 invalid input/allocation failure, -2 unlink failure.
     int replaceOrderInBook(Book *book, OrderId id, double shares, double price)
+    int replaceOrderInBookOnSide(Book *book, OrderId id, unsigned buyOrSell,
+                                 double shares, double price)
     Order *getOrderFromBook(const Book *book, OrderId id)
     Limit *getLimitFromBook(const Book *book, unsigned buyOrSell, double price)
     Limit *getBestBid(const Book *book)

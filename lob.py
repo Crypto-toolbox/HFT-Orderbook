@@ -119,9 +119,12 @@ class Order:
 
     The C order book owns all live order state. The Python object is a safe copy of
     the order data and does not retain a raw C pointer.
+    Instances use value equality and are intentionally unhashable because their
+    fields are mutable.
     """
 
     __slots__ = ("uid", "is_bid", "size", "price", "timestamp", "next_item", "previous_item", "root")
+    __hash__ = None
 
     def __init__(self, uid, is_bid, size, price, root=None, timestamp=None, next_item=None, previous_item=None):
         self.uid = _validate_uid(uid)
@@ -161,10 +164,12 @@ class LimitLevel:
     """Snapshot of a book price level.
 
     This is a copied view of the current C-side level; it never retains a pointer to the
-    underlying book memory.
+    underlying book memory. Instances use value equality and are intentionally
+    unhashable because their fields are mutable.
     """
 
     __slots__ = ("price", "size", "total_volume", "order_count", "orders")
+    __hash__ = None
 
     def __init__(self, price, size, total_volume=None, order_count=None, orders=None):
         self.price = float(price)
@@ -247,7 +252,7 @@ class LimitOrderBook:
             return None
         uid = int(order_data["uid"])
         if timestamp is None:
-            timestamp = self._timestamps.get(uid)
+            timestamp = self._timestamps.get(uid, order_data["timestamp"])
         order = Order(
             uid=uid,
             is_bid=order_data["is_bid"],
@@ -353,51 +358,32 @@ class LimitOrderBook:
         self._ensure_open()
         if not isinstance(order, Order):
             raise TypeError("order must be an Order instance")
+        if not isinstance(order.is_bid, bool):
+            raise TypeError("is_bid must be a bool")
 
-        if order.size == 0:
+        shares = _coerce_number(order.size, "size")
+        if shares == 0:
             return self.remove(order.uid)
+        if shares < 0:
+            raise ValueError("size must be non-negative")
+        price = _coerce_number(order.price, "price")
+        is_bid = order.is_bid
 
         current = self._book.get_order(order.uid)
         if current is None:
             raise KeyError(order.uid)
 
-        stored_timestamp = self._timestamps.get(order.uid)
-        if order.timestamp is not None:
-            stored_timestamp = float(order.timestamp)
-        elif stored_timestamp is not None:
-            stored_timestamp = float(stored_timestamp)
-
-        original_side = bool(current["is_bid"])
-        original_price = float(current["price"])
-        original_size = float(current["size"])
-        original_timestamp = self._timestamps.get(order.uid)
-
-        if original_side != bool(order.is_bid) or original_price != float(order.price):
-            remove_ret = self._book.remove_order(order.uid)
-            if remove_ret == 0:
-                raise RuntimeError(f"failed to remove order {order.uid} before replacement")
-
-            try:
-                add_ret = self._book.add_order(order.uid, bool(order.is_bid), float(order.size), float(order.price))
-                if add_ret == 0:
-                    raise RuntimeError(f"failed to add replacement order {order.uid}")
-            except Exception as replace_exc:
-                try:
-                    self._book.add_order(order.uid, original_side, original_size, original_price)
-                except Exception as rollback_exc:
-                    self._timestamps.pop(order.uid, None)
-                    raise RuntimeError(
-                        f"failed to replace order {order.uid}: replacement error={replace_exc}; rollback error={rollback_exc}"
-                    ) from None
-                self._remember_timestamp(order.uid, original_timestamp)
-                raise RuntimeError(f"failed to replace order {order.uid}: {replace_exc}") from replace_exc
-            self._remember_timestamp(order.uid, stored_timestamp)
-            return order
-
-        ret = self._book.replace_order(order.uid, float(order.size), float(order.price))
+        original_timestamp = self._timestamps.get(order.uid, current["timestamp"])
+        ret = self._book.replace_order_on_side(
+            order.uid, is_bid, shares, price
+        )
         if ret == 0:
             raise ValueError(f"failed to update order {order.uid}")
-        self._remember_timestamp(order.uid, stored_timestamp)
+        if ret == -1:
+            raise MemoryError(f"failed to replace order {order.uid}")
+        if ret < -1:
+            raise RuntimeError(f"failed to detach order {order.uid} for replacement")
+        self._remember_timestamp(order.uid, original_timestamp)
         return order
 
     def process(self, order):
@@ -425,7 +411,7 @@ class LimitOrderBook:
 
         bids = self._snapshot_levels(True)
         asks = self._snapshot_levels(False)
-        if depth is not None:
+        if depth not in (None, 0):
             bids = bids[:depth]
             asks = asks[:depth]
         return {"bids": bids, "asks": asks}

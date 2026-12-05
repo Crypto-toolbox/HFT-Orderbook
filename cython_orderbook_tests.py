@@ -1,7 +1,18 @@
 import math
 import unittest
 
-from lob import LimitOrderBook, Order
+from lob import LimitLevel, LimitOrderBook, Order
+
+
+class _AllocationFailureResultBook:
+    def __init__(self, book):
+        self._book = book
+
+    def __getattr__(self, name):
+        return getattr(self._book, name)
+
+    def replace_order_on_side(self, order_id, is_bid, shares, price):
+        return -1
 
 
 class CythonOrderBookBehaviorTests(unittest.TestCase):
@@ -40,6 +51,7 @@ class CythonOrderBookBehaviorTests(unittest.TestCase):
         limited = book.levels(depth=2)
         self.assertEqual([level.price for level in limited["bids"]], [105, 100])
         self.assertEqual([level.price for level in limited["asks"]], [200, 205])
+        self.assertEqual(book.levels(depth=0), all_levels)
 
         empty = LimitOrderBook()
         self.assertEqual(empty.levels(), {"bids": [], "asks": []})
@@ -47,13 +59,111 @@ class CythonOrderBookBehaviorTests(unittest.TestCase):
 
     def test_same_price_update_keeps_queue_priority(self):
         book = LimitOrderBook()
-        book.process(Order(uid=1, is_bid=True, size=5, price=100))
-        book.process(Order(uid=2, is_bid=True, size=7, price=100))
+        book.add(Order(uid=1, is_bid=True, size=5, price=100, timestamp=123.0))
+        book.add(Order(uid=2, is_bid=True, size=7, price=100, timestamp=456.0))
         book.process(Order(uid=1, is_bid=True, size=2, price=100))
 
         self.assertEqual(book.best_bid.price, 100)
         self.assertEqual(book.best_bid.size, 9)
         self.assertEqual(book.best_bid.order_count, 2)
+        queued_orders = list(book.best_bid.orders)
+        self.assertEqual([order.uid for order in queued_orders], [1, 2])
+        self.assertEqual([order.timestamp for order in queued_orders], [123.0, 456.0])
+
+    def test_uid_zero_can_be_updated(self):
+        book = LimitOrderBook()
+        book.add(Order(uid=0, is_bid=True, size=5, price=100, timestamp=123.0))
+
+        updated = Order(uid=0, is_bid=True, size=4, price=105)
+        self.assertIs(book.update(updated), updated)
+
+        self.assertEqual(book.best_bid.price, 105)
+        self.assertEqual([order.uid for order in book.best_bid.orders], [0])
+        self.assertEqual(book.best_bid.orders.head.timestamp, 123.0)
+
+    def test_update_maps_backend_allocation_failure_to_memory_error(self):
+        book = LimitOrderBook()
+        book.add(Order(uid=0, is_bid=True, size=5, price=100, timestamp=123.0))
+        book.add(Order(uid=1, is_bid=True, size=3, price=100, timestamp=456.0))
+        live_handle = book._book
+        book._book = _AllocationFailureResultBook(live_handle)
+
+        try:
+            with self.assertRaises(MemoryError):
+                book.update(Order(uid=0, is_bid=True, size=7, price=105))
+
+            self.assertEqual(
+                [(order.uid, order.size, order.timestamp) for order in book.best_bid.orders],
+                [(0, 5.0, 123.0), (1, 3.0, 456.0)],
+            )
+            self.assertIsNone(book.best_ask)
+            self.assertEqual(book.best_bid.order_count, 2)
+        finally:
+            book._book = live_handle
+            book.close()
+
+    def test_c_rejects_invalid_replacement_without_mutating_the_order(self):
+        from _hftlob import BookHandle
+
+        book = BookHandle()
+        try:
+            book.add_order(0, True, 5, 100)
+            book.add_order(1, True, 3, 100)
+
+            result = book.replace_order_on_side(0, False, 7, float("nan"))
+            self.assertEqual(result, -1)
+            self.assertEqual(book.get_order(0)["price"], 100)
+            self.assertEqual(book.get_order(0)["is_bid"], True)
+            self.assertEqual(
+                [order["uid"] for order in book.get_level_orders(True, 100)],
+                [0, 1],
+            )
+            self.assertEqual(book.get_level_orders(False, 100), [])
+        finally:
+            book.close()
+
+    def test_mutated_non_boolean_side_is_rejected_without_changing_live_order(self):
+        book = LimitOrderBook()
+        book.add(Order(uid=1, is_bid=True, size=5, price=100, timestamp=123.0))
+
+        invalid_side = Order(uid=1, is_bid=True, size=4, price=105)
+        invalid_side.is_bid = 1
+        with self.assertRaises(TypeError):
+            book.update(invalid_side)
+
+        self.assertEqual(book.best_bid.price, 100)
+        self.assertEqual(book.best_bid.size, 5)
+        self.assertEqual(book.best_bid.order_count, 1)
+        live_orders = list(book.best_bid.orders)
+        self.assertEqual(
+            [(order.uid, order.is_bid, order.size, order.price, order.timestamp)
+             for order in live_orders],
+            [(1, True, 5.0, 100.0, 123.0)],
+        )
+        self.assertIsNone(book.best_ask)
+
+    def test_mutated_invalid_update_values_are_rejected_without_changes(self):
+        book = LimitOrderBook()
+        book.add(Order(uid=1, is_bid=True, size=5, price=100, timestamp=123.0))
+
+        invalid_price = Order(uid=1, is_bid=True, size=4, price=105)
+        invalid_price.price = float("nan")
+        with self.assertRaises(ValueError):
+            book.update(invalid_price)
+
+        invalid_size = Order(uid=1, is_bid=True, size=4, price=105)
+        invalid_size.size = True
+        with self.assertRaises(TypeError):
+            book.update(invalid_size)
+
+        negative_size = Order(uid=1, is_bid=True, size=4, price=105)
+        negative_size.size = -1
+        with self.assertRaises(ValueError):
+            book.update(negative_size)
+
+        self.assertEqual(book.best_bid.price, 100)
+        self.assertEqual(book.best_bid.size, 5)
+        self.assertEqual(book.best_bid.orders.head.timestamp, 123.0)
 
     def test_price_change_requeues_order_at_new_level(self):
         book = LimitOrderBook()
@@ -63,15 +173,34 @@ class CythonOrderBookBehaviorTests(unittest.TestCase):
 
         self.assertEqual(book.best_bid.price, 105)
         self.assertEqual(book.best_bid.size, 8)
+        self.assertEqual([order.uid for order in book.best_bid.orders], [2, 1])
 
     def test_side_change_moves_order_to_opposite_side(self):
         book = LimitOrderBook()
         book.process(Order(uid=1, is_bid=True, size=5, price=100))
+        book.process(Order(uid=2, is_bid=False, size=3, price=100))
         book.process(Order(uid=1, is_bid=False, size=5, price=100))
 
         self.assertIsNone(book.best_bid)
         self.assertIsNotNone(book.best_ask)
         self.assertEqual(book.best_ask.price, 100)
+        self.assertEqual([order.uid for order in book.best_ask.orders], [2, 1])
+
+    def test_mutable_value_snapshots_are_unhashable(self):
+        order = Order(uid=1, is_bid=True, size=1, price=100)
+        level = LimitLevel(price=100, size=1)
+
+        with self.assertRaises(TypeError):
+            hash(order)
+        with self.assertRaises(TypeError):
+            hash(level)
+
+    def test_levels_reject_invalid_depth_values(self):
+        book = LimitOrderBook()
+        for depth, exception in ((True, TypeError), (1.5, TypeError), (-1, ValueError)):
+            with self.subTest(depth=depth):
+                with self.assertRaises(exception):
+                    book.levels(depth=depth)
 
     def test_zero_size_cancels_order_and_removes_empty_level(self):
         book = LimitOrderBook()
