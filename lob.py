@@ -297,9 +297,9 @@ class LimitOrderBook:
         level.orders.parent_limit = level
         return level
 
-    def _snapshot_levels(self, is_bid):
+    def _snapshot_levels(self, is_bid, max_levels=None):
         self._ensure_open()
-        side_data = self._book.levels(is_bid)
+        side_data = self._book.levels(is_bid, max_levels)
         levels = [self._to_level(level, is_bid) for level in side_data]
         return levels
 
@@ -409,11 +409,9 @@ class LimitOrderBook:
             if depth < 0:
                 raise ValueError("depth must be non-negative")
 
-        bids = self._snapshot_levels(True)
-        asks = self._snapshot_levels(False)
-        if depth not in (None, 0):
-            bids = bids[:depth]
-            asks = asks[:depth]
+        max_levels = None if depth in (None, 0) else depth
+        bids = self._snapshot_levels(True, max_levels)
+        asks = self._snapshot_levels(False, max_levels)
         return {"bids": bids, "asks": asks}
 
 

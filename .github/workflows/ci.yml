@@ -31,5 +31,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Test
+      - name: Install and build
+        run: python -m pip install .
+      - name: Verify Cython extension import
+        run: python -c "import _hftlob"
+      - name: Test Python order book
         run: python -m unittest -v orderbook_tests
+      - name: Test Cython order book
+        run: python -m unittest -v cython_orderbook_tests

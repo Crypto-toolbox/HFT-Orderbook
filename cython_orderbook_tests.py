@@ -57,6 +57,41 @@ class CythonOrderBookBehaviorTests(unittest.TestCase):
         self.assertEqual(empty.levels(), {"bids": [], "asks": []})
         self.assertEqual(empty.levels(depth=0), {"bids": [], "asks": []})
 
+    def test_levels_without_limit_include_more_than_64_price_levels(self):
+        book = LimitOrderBook()
+        level_count = 70
+        for i in range(level_count):
+            book.add(Order(uid=i, is_bid=True, size=1, price=100 + i))
+            book.add(Order(uid=level_count + i, is_bid=False, size=1, price=200 + i))
+
+        default_levels = book.levels()
+        zero_depth_levels = book.levels(depth=0)
+        limited_levels = book.levels(depth=3)
+
+        self.assertEqual(len(default_levels["bids"]), level_count)
+        self.assertEqual(len(default_levels["asks"]), level_count)
+        self.assertEqual(
+            [level.price for level in default_levels["bids"]],
+            [level.price for level in zero_depth_levels["bids"]],
+        )
+        self.assertEqual(
+            [level.price for level in default_levels["asks"]],
+            [level.price for level in zero_depth_levels["asks"]],
+        )
+        self.assertEqual(len(zero_depth_levels["bids"]), level_count)
+        self.assertEqual(len(zero_depth_levels["asks"]), level_count)
+        self.assertEqual(
+            [level.price for level in limited_levels["bids"]],
+            [169, 168, 167],
+        )
+        self.assertEqual(
+            [level.price for level in limited_levels["asks"]],
+            [200, 201, 202],
+        )
+
+        self.assertEqual(len(book._book.levels(True)), level_count)
+        self.assertEqual(book._book.levels(True, 0), [])
+
     def test_same_price_update_keeps_queue_priority(self):
         book = LimitOrderBook()
         book.add(Order(uid=1, is_bid=True, size=5, price=100, timestamp=123.0))

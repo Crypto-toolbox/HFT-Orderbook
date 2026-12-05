@@ -122,22 +122,27 @@ cdef class BookHandle:
             return None
         return _limit_dict(level)
 
-    cpdef levels(self, bint is_bid, size_t max_levels=64):
+    cpdef levels(self, bint is_bid, object max_levels=None):
         self._require_live_book()
         cdef hftlob.LevelSnapshot *snap
         cdef size_t count
         cdef size_t requested
+        cdef size_t max_count
         cdef size_t i
         cdef unsigned side = _side(is_bid)
         cdef list result = []
 
-        if max_levels == 0:
-            return result
+        if max_levels is None:
+            max_count = <size_t>-1
+        else:
+            max_count = max_levels
+            if max_count == 0:
+                return result
 
         count = hftlob.getLevelsSnapshot(self._book, side, NULL, 0)
         if count == 0:
             return result
-        requested = count if count < max_levels else max_levels
+        requested = count if count < max_count else max_count
         if requested > ((<size_t>-1) // sizeof(hftlob.LevelSnapshot)):
             raise MemoryError("level snapshot count exceeds allocation size")
 
