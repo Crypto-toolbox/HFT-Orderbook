@@ -31,6 +31,25 @@ cdef inline dict _limit_dict(hftlob.Limit *level):
     }
 
 
+cdef inline dict _level_snapshot_dict(hftlob.LevelSnapshot *level):
+    return {
+        "price": level.price,
+        "size": level.size,
+        "total_volume": level.totalVolume,
+        "order_count": level.orderCount,
+    }
+
+
+cdef inline dict _order_snapshot_dict(hftlob.OrderSnapshot *order):
+    return {
+        "uid": int(order.uid),
+        "is_bid": bool(order.buyOrSell == hftlob.HFTLOB_BUY),
+        "size": order.size,
+        "price": order.price,
+        "timestamp": order.timestamp,
+    }
+
+
 cdef class BookHandle:
     cdef hftlob.Book *_book
 
@@ -153,12 +172,7 @@ cdef class BookHandle:
         try:
             count = hftlob.getLevelsSnapshot(self._book, side, snap, requested)
             for i in range(count):
-                result.append({
-                    "price": snap[i].price,
-                    "size": snap[i].size,
-                    "total_volume": snap[i].totalVolume,
-                    "order_count": snap[i].orderCount,
-                })
+                result.append(_level_snapshot_dict(&snap[i]))
             return result
         finally:
             PyMem_Free(snap)
@@ -184,20 +198,7 @@ cdef class BookHandle:
         try:
             count = hftlob.getLevelOrderSnapshots(self._book, side, price, snap, count)
             for i in range(count):
-                result.append({
-                    "uid": int(snap[i].uid),
-                    "is_bid": bool(snap[i].buyOrSell == hftlob.HFTLOB_BUY),
-                    "size": snap[i].size,
-                    "price": snap[i].price,
-                    "timestamp": snap[i].timestamp,
-                })
+                result.append(_order_snapshot_dict(&snap[i]))
             return result
         finally:
             PyMem_Free(snap)
-
-    cpdef object level_orders(self, bint is_bid, double price):
-        return self.get_level_orders(is_bid, price)
-
-    cdef hftlob.Book *book_ptr(self):
-        self._require_live_book()
-        return self._book

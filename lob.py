@@ -19,15 +19,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-"""
 
-"""HFT-Orderbook
+HFT-Orderbook
 Limit Order Book for high-frequency trading (HFT), as described by WK Selph, implemented in C, Python and Rust.
 
 Three flavours live side by side:
 
 - **C** (`src/`): a `Book` API on top of AVL limit trees, order queues and hash maps.
-- **Python** (`lob.py`): a complete, pure-Python `LimitOrderBook`.
+- **Python** (`lob.py`): a Python façade over the C order-book engine through `_hftlob`.
 - **Rust** (`rust/`): a separate crate with the same operations, using integer prices and slab storage. See [`rust/README.md`](rust/README.md).
 
 ## Background
@@ -52,9 +51,8 @@ https://goo.gl/KF1SRm
     distant third (in fact I would argue that the bulk of the useful information
     on many stocks, particularly in the morning, is in the pattern of adds and
     cancels, not executions, but that is a topic for another post)."
-"""
 
-"""This Python façade is a Cython-backed wrapper around the C order-book engine.
+This module is a Cython-backed Python façade over the C order-book engine.
 It exposes snapshot-based Python views of the live C book and keeps the C book as
 its single source of truth.
 
@@ -286,16 +284,14 @@ class LimitOrderBook:
     def _to_level(self, data, is_bid):
         if data is None:
             return None
-        order_dicts = self._book.get_level_orders(is_bid, data["price"]) if self._book is not None else []
-        level = LimitLevel(
+        order_dicts = self._book.get_level_orders(is_bid, data["price"])
+        return LimitLevel(
             price=data["price"],
             size=data["size"],
             total_volume=data["total_volume"],
             order_count=data["order_count"],
-            orders=self._snapshot_order_list(order_dicts, parent_limit=None),
+            orders=self._snapshot_order_list(order_dicts),
         )
-        level.orders.parent_limit = level
-        return level
 
     def _snapshot_levels(self, is_bid, max_levels=None):
         self._ensure_open()
@@ -307,15 +303,13 @@ class LimitOrderBook:
     def best_bid(self):
         if self._book is None:
             return None
-        data = self._book.best_bid()
-        return self._to_level(data, True) if data is not None else None
+        return self._to_level(self._book.best_bid(), True)
 
     @property
     def best_ask(self):
         if self._book is None:
             return None
-        data = self._book.best_ask()
-        return self._to_level(data, False) if data is not None else None
+        return self._to_level(self._book.best_ask(), False)
 
     @property
     def bids(self):

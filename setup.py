@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 
 from Cython.Build import cythonize
@@ -9,6 +7,7 @@ from setuptools import Extension, setup
 ROOT = os.path.abspath(os.path.dirname(__file__))
 SRC_DIR = os.path.join(ROOT, "src")
 
+# Keep this list synchronized with the C sources in CMakeLists.txt.
 source_files = [
     "src/datastructs.c",
     "src/limits.c",

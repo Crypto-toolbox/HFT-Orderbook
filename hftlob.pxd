@@ -11,23 +11,12 @@ cdef extern from "hftlob.h":
         double shares
         double limit
         double entryTime
-        double eventTime
-        Order *nextOrder
-        Order *prevOrder
-        Limit *parentLimit
-        int exchangeId
 
     ctypedef struct Limit:
         double limitPrice
         double size
         double totalVolume
         int orderCount
-        int height
-        Limit *parent
-        Limit *leftChild
-        Limit *rightChild
-        Order *headOrder
-        Order *tailOrder
 
     ctypedef struct Book:
         pass
@@ -59,7 +48,6 @@ cdef extern from "hftlob.h":
     int replaceOrderInBookOnSide(Book *book, OrderId id, unsigned buyOrSell,
                                  double shares, double price)
     Order *getOrderFromBook(const Book *book, OrderId id)
-    Limit *getLimitFromBook(const Book *book, unsigned buyOrSell, double price)
     Limit *getBestBid(const Book *book)
     Limit *getBestAsk(const Book *book)
     size_t getLevelsSnapshot(const Book *book, unsigned buyOrSell,
