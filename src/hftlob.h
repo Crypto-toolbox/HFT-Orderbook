@@ -99,6 +99,21 @@ typedef struct Book{
     Pool limitPool;         /* storage for this book's Limits */
 } Book;
 
+typedef struct LevelSnapshot{
+    double price;
+    double size;
+    double totalVolume;
+    int orderCount;
+} LevelSnapshot;
+
+typedef struct OrderSnapshot{
+    OrderId uid;
+    unsigned buyOrSell;
+    double size;
+    double price;
+    double timestamp;
+} OrderSnapshot;
+
 /**
  * INIT FUNCTIONS
  */
@@ -179,8 +194,17 @@ addOrderToBook(Book *book, OrderId id, unsigned buyOrSell,
 int
 removeOrderFromBook(Book *book, OrderId id);
 
+/*
+ * Replacement return codes: 1 success, 0 if id is absent, -1 for invalid
+ * parameters or allocation failure, and -2 if queue detachment fails.
+ * Failure results leave the existing order in its original queue.
+ */
 int
 replaceOrderInBook(Book *book, OrderId id, double shares, double price);
+
+int
+replaceOrderInBookOnSide(Book *book, OrderId id, unsigned buyOrSell,
+                         double shares, double price);
 
 double
 executeInBook(Book *book, unsigned aggressorSide, double shares,
@@ -197,6 +221,14 @@ getBestBid(const Book *book);
 
 Limit*
 getBestAsk(const Book *book);
+
+size_t
+getLevelsSnapshot(const Book *book, unsigned buyOrSell,
+                  LevelSnapshot *out, size_t maxLevels);
+
+size_t
+getLevelOrderSnapshots(const Book *book, unsigned buyOrSell, double price,
+                       OrderSnapshot *out, size_t maxOrders);
 
 /**
  * ORDER FUNCTIONS

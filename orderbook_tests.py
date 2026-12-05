@@ -32,7 +32,7 @@ class OrderTests(TestCase):
         self.assertIsNone(bid_order.previous_item)
         self.assertEqual(lob.best_bid.orders.head, bid_order)
         self.assertEqual(lob.best_ask.orders.head, ask_order)
-        self.assertIn(1, lob._orders)
+        self.assertEqual([order.uid for order in lob.best_bid.orders], [1])
 
         # Assert that updating an order works
         updated_bid_order = Order(uid=1, is_bid=True, size=4, price=100, timestamp=bid_order.timestamp)
@@ -76,17 +76,15 @@ class OrderTests(TestCase):
         self.assertEqual(lob.best_bid.orders.tail, bid_order_2)
         self.assertIsNone(lob.best_bid.orders.head.next_item)
         self.assertIsNone(lob.best_bid.orders.head.previous_item)
-        self.assertNotIn(removed_bid_order.uid, lob._orders)
-        self.assertIn(removed_bid_order.price, lob._price_levels)
+        self.assertEqual([order.uid for order in lob.best_bid.orders], [2])
+        self.assertEqual([level.price for level in lob.levels()["bids"]], [100])
 
         # Assert that removing the last Order in a price level removes its
         # limit Level accordingly
         removed_bid_order_2 = Order(uid=2, is_bid=True, size=0, price=100)
         lob.process(removed_bid_order_2)
         self.assertIsNone(lob.best_bid)
-
-        self.assertNotIn(removed_bid_order_2.uid, lob._orders)
-        self.assertNotIn(removed_bid_order_2.price, lob._price_levels)
+        self.assertEqual(lob.levels()["bids"], [])
     
     def load_book(self, lob):
         orders = [
@@ -163,12 +161,12 @@ class RegressionTests(TestCase):
         self.assertEqual([lvl.price for lvl in levels['bids']], [100])
         self.assertEqual(levels['asks'], [])
 
-    def test_removing_a_level_with_two_children_keeps_tree_ordered(self):
+    def test_removing_a_level_keeps_remaining_levels_sorted(self):
         lob = LimitOrderBook()
         for uid, price in enumerate([100, 50, 150, 120, 200]):
             lob.process(Order(uid=uid, is_bid=False, size=1, price=price))
         lob.process(Order(uid=0, is_bid=False, size=0, price=100))
-        self.assertEqual(_in_order(lob.asks.right_child), [50, 120, 150, 200])
+        self.assertEqual([level.price for level in lob.asks], [50, 120, 150, 200])
 
 
     def test_price_change_moves_order_to_new_level(self):
@@ -179,16 +177,19 @@ class RegressionTests(TestCase):
 
         # Move uid 1 up to 105: it joins the back of the queue there.
         lob.process(Order(uid=1, is_bid=True, size=5, price=105))
-        self.assertNotIn(100, lob._price_levels)
+        self.assertNotIn(100, [level.price for level in lob.bids])
         self.assertEqual(lob.best_bid.price, 105)
         self.assertEqual(lob.best_bid.size, 12)
-        self.assertIs(lob.best_bid.orders.tail, lob._orders[1])
+        self.assertEqual([order.uid for order in lob.best_bid.orders], [2, 3, 1])
 
         # Move uid 2 down to 99: best bid stays, sizes follow.
         lob.process(Order(uid=2, is_bid=True, size=3, price=99))
         self.assertEqual(lob.best_bid.price, 105)
         self.assertEqual(lob.best_bid.size, 9)
-        self.assertEqual(lob._price_levels[99].size, 3)
+        self.assertEqual(
+            {level.price: level.size for level in lob.bids}[99],
+            3,
+        )
 
     def test_side_change_moves_order_to_other_tree(self):
         lob = LimitOrderBook()
@@ -198,29 +199,12 @@ class RegressionTests(TestCase):
         self.assertEqual(lob.best_ask.price, 100)
 
 
-def _in_order(node):
-    if node is None:
-        return []
-    return _in_order(node.left_child) + [node.price] + _in_order(node.right_child)
-
-
 class RandomisedInvariantTests(TestCase):
-    """Hammer the book with random adds/cancels and check its invariants."""
+    """Hammer the book with random adds/cancels and check public invariants."""
 
-    def _check_tree(self, tree):
-        def check(node, parent):
-            if node is None:
-                return 0
-            self.assertIs(node.parent, parent)
-            left = check(node.left_child, node)
-            right = check(node.right_child, node)
-            self.assertLessEqual(abs(right - left), 1, 'AVL balance violated')
-            self.assertEqual(node.height, max(left, right) + 1, 'stale cached height')
-            return max(left, right) + 1
-
-        check(tree.right_child, tree)
-        prices = _in_order(tree.right_child)
-        self.assertEqual(prices, sorted(set(prices)))
+    def _check_levels(self, levels, reverse=False):
+        prices = [level.price for level in levels]
+        self.assertEqual(prices, sorted(set(prices), reverse=reverse))
         return prices
 
     def test_random_order_flow(self):
@@ -230,24 +214,48 @@ class RandomisedInvariantTests(TestCase):
         for uid in range(5000):
             if live and rng.random() < 0.15:
                 move_uid = rng.choice(list(live))
-                is_bid, _ = live[move_uid]
+                is_bid, _, _ = live[move_uid]
                 price = rng.randint(1, 60) + (0 if is_bid else 60)
-                lob.process(Order(uid=move_uid, is_bid=is_bid, size=rng.randint(1, 10), price=price))
-                live[move_uid] = (is_bid, price)
+                size = rng.randint(1, 10)
+                lob.process(Order(uid=move_uid, is_bid=is_bid, size=size, price=price))
+                live[move_uid] = (is_bid, price, size)
             elif live and rng.random() < 0.45:
                 cancel_uid = rng.choice(list(live))
-                is_bid, price = live.pop(cancel_uid)
+                is_bid, price, _ = live.pop(cancel_uid)
                 lob.process(Order(uid=cancel_uid, is_bid=is_bid, size=0, price=price))
             else:
                 is_bid = rng.random() < 0.5
                 price = rng.randint(1, 60) + (0 if is_bid else 60)
-                lob.process(Order(uid=uid, is_bid=is_bid, size=rng.randint(1, 10), price=price))
-                live[uid] = (is_bid, price)
+                size = rng.randint(1, 10)
+                lob.process(Order(uid=uid, is_bid=is_bid, size=size, price=price))
+                live[uid] = (is_bid, price, size)
 
-            bids = self._check_tree(lob.bids)
-            asks = self._check_tree(lob.asks)
+            bid_levels = lob.bids
+            ask_levels = lob.asks
+            bids = self._check_levels(bid_levels, reverse=True)
+            asks = self._check_levels(ask_levels)
             self.assertEqual(lob.best_bid.price if lob.best_bid else None,
-                             bids[-1] if bids else None)
+                             bids[0] if bids else None)
             self.assertEqual(lob.best_ask.price if lob.best_ask else None,
                              asks[0] if asks else None)
-            self.assertEqual(len(lob._orders), len(live))
+            snapshot_orders = [
+                (order.uid, order.is_bid, order.price, order.size)
+                for level in bid_levels + ask_levels
+                for order in level.orders
+            ]
+            self.assertEqual(
+                len(snapshot_orders),
+                len({order[0] for order in snapshot_orders}),
+            )
+            self.assertEqual(
+                {uid: (is_bid, price, size) for uid, is_bid, price, size in snapshot_orders},
+                live,
+            )
+            self.assertEqual(
+                sum(level.size for level in bid_levels),
+                sum(size for is_bid, _, size in live.values() if is_bid),
+            )
+            self.assertEqual(
+                sum(level.size for level in ask_levels),
+                sum(size for is_bid, _, size in live.values() if not is_bid),
+            )

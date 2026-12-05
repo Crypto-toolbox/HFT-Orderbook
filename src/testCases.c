@@ -1220,6 +1220,194 @@ TestBookReplace(CuTest *tc){
 }
 
 void
+TestBookReplaceOnSide(CuTest *tc){
+    Book *book = createBook();
+    Order *moved = addOrderToBook(book, 1, HFTLOB_BUY, 5, 100.0);
+    Order *oldest = addOrderToBook(book, 2, HFTLOB_SELL, 3, 100.0);
+    Order *middle = addOrderToBook(book, 3, HFTLOB_SELL, 4, 100.0);
+    Order *destination = addOrderToBook(book, 4, HFTLOB_SELL, 1, 101.0);
+    Limit *level;
+
+    CuAssertPtrNotNull(tc, moved);
+    CuAssertPtrNotNull(tc, oldest);
+    CuAssertPtrNotNull(tc, middle);
+    CuAssertPtrNotNull(tc, destination);
+
+    /* A side change preserves identity and joins the destination queue last. */
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 1, HFTLOB_SELL, 5, 100.0));
+    level = getLimitFromBook(book, HFTLOB_SELL, 100.0);
+    CuAssertPtrEquals(tc, moved, getOrderFromBook(book, 1));
+    CuAssertIntEquals(tc, HFTLOB_SELL, moved->buyOrSell);
+    CuAssertPtrEquals(tc, NULL, getLimitFromBook(book, HFTLOB_BUY, 100.0));
+    CuAssertPtrEquals(tc, moved, level->headOrder);
+    CuAssertPtrEquals(tc, oldest, level->tailOrder);
+    CuAssertPtrEquals(tc, middle, oldest->prevOrder);
+    CuAssertIntEquals(tc, 3, level->orderCount);
+
+    /* A size-only replacement keeps the order at the same queue position. */
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 3, HFTLOB_SELL, 2, 100.0));
+    CuAssertPtrEquals(tc, middle, getOrderFromBook(book, 3));
+    CuAssertPtrEquals(tc, moved, level->headOrder);
+    CuAssertPtrEquals(tc, oldest, level->tailOrder);
+    CuAssertPtrEquals(tc, middle, oldest->prevOrder);
+    CuAssertDblEquals(tc, 10.0, level->size, 0.0);
+
+    /* A price change keeps the same order and appends it to the new level. */
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 1, HFTLOB_SELL, 5, 101.0));
+    level = getLimitFromBook(book, HFTLOB_SELL, 101.0);
+    CuAssertPtrEquals(tc, moved, getOrderFromBook(book, 1));
+    CuAssertPtrEquals(tc, moved, level->headOrder);
+    CuAssertPtrEquals(tc, destination, level->tailOrder);
+    CuAssertDblEquals(tc, 5.0,
+                      getLimitFromBook(book, HFTLOB_SELL, 100.0)->size, 0.0);
+
+    /* Moving the remaining orders removes their now-empty old level. */
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 2, HFTLOB_SELL, 3, 102.0));
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 3, HFTLOB_SELL, 2, 103.0));
+    CuAssertPtrEquals(tc, NULL, getLimitFromBook(book, HFTLOB_SELL, 100.0));
+    CuAssertDblEquals(tc, 101.0, getBestAsk(book)->limitPrice, 0.0);
+
+    /* Invalid side and price failures leave the original queue untouched. */
+    CuAssertIntEquals(tc, -1, replaceOrderInBookOnSide(
+        book, 1, 7, 9, 101.0));
+    CuAssertIntEquals(tc, -1, replaceOrderInBookOnSide(
+        book, 1, HFTLOB_BUY, 9, NAN));
+    CuAssertPtrEquals(tc, moved, getOrderFromBook(book, 1));
+    CuAssertIntEquals(tc, HFTLOB_SELL, moved->buyOrSell);
+    CuAssertDblEquals(tc, 5.0, moved->shares, 0.0);
+    CuAssertDblEquals(tc, 101.0, moved->limit, 0.0);
+    CuAssertPtrEquals(tc, moved, level->headOrder);
+    CuAssertPtrEquals(tc, destination, level->tailOrder);
+    CuAssertIntEquals(tc, 2, level->orderCount);
+
+    freeBook(book);
+}
+
+void
+TestBookSnapshotsUseMaintainedCounts(CuTest *tc){
+    Book *book = createBook();
+    LevelSnapshot levels[4];
+    OrderSnapshot orders[4];
+    size_t count;
+
+    CuAssertPtrNotNull(tc, book);
+
+    /* Empty books and empty sides have zero count-only snapshots. */
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, NULL, 0));
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+    CuAssertIntEquals(tc, 0, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, NULL, 0));
+
+    CuAssertPtrNotNull(tc, addOrderToBook(book, 1, HFTLOB_BUY, 5, 100.0));
+    CuAssertPtrNotNull(tc, addOrderToBook(book, 2, HFTLOB_BUY, 3, 100.0));
+    CuAssertPtrNotNull(tc, addOrderToBook(book, 3, HFTLOB_BUY, 1, 105.0));
+
+    /* Count-only level calls ignore maxLevels, and bids remain descending. */
+    CuAssertIntEquals(tc, 2,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, NULL, 0));
+    CuAssertIntEquals(tc, 2,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, NULL, 1));
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+    count = getLevelsSnapshot(book, HFTLOB_BUY, levels, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertDblEquals(tc, 105.0, levels[0].price, 0.0);
+    CuAssertDblEquals(tc, 100.0, levels[1].price, 0.0);
+    CuAssertIntEquals(tc, 1, levels[0].orderCount);
+    CuAssertIntEquals(tc, 2, levels[1].orderCount);
+    CuAssertIntEquals(tc, 1,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, levels, 1));
+    CuAssertDblEquals(tc, 105.0, levels[0].price, 0.0);
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, levels, 0));
+
+    /* Count-only order calls return the full count even with maxOrders zero. */
+    CuAssertIntEquals(tc, 2, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, NULL, 0));
+    CuAssertIntEquals(tc, 2, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, NULL, 1));
+    orders[0].uid = 999;
+    CuAssertIntEquals(tc, 0, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, orders, 0));
+    CuAssertTrue(tc, orders[0].uid == 999);
+    count = getLevelOrderSnapshots(book, HFTLOB_BUY, 100.0, orders, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertTrue(tc, orders[0].uid == 1 && orders[1].uid == 2);
+    CuAssertIntEquals(tc, 1, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, orders, 1));
+    CuAssertTrue(tc, orders[0].uid == 1);
+
+    /* Remove, resize, and reprice keep counts and level ordering consistent. */
+    CuAssertIntEquals(tc, 1, removeOrderFromBook(book, 1));
+    CuAssertIntEquals(tc, 1, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, NULL, 0));
+    CuAssertIntEquals(tc, 1, replaceOrderInBook(book, 2, 4, 100.0));
+    count = getLevelsSnapshot(book, HFTLOB_BUY, levels, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertIntEquals(tc, 1, levels[1].orderCount);
+    CuAssertDblEquals(tc, 4.0, levels[1].size, 0.0);
+    CuAssertIntEquals(tc, 1, replaceOrderInBook(book, 2, 4, 99.0));
+    CuAssertIntEquals(tc, 0, (int)getLevelOrderSnapshots(
+        book, HFTLOB_BUY, 100.0, NULL, 0));
+    count = getLevelsSnapshot(book, HFTLOB_BUY, levels, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertDblEquals(tc, 105.0, levels[0].price, 0.0);
+    CuAssertDblEquals(tc, 99.0, levels[1].price, 0.0);
+
+    /* A side move updates both stored level counts and preserves FIFO order. */
+    CuAssertIntEquals(tc, 1, replaceOrderInBookOnSide(
+        book, 3, HFTLOB_SELL, 1, 200.0));
+    CuAssertIntEquals(tc, 1,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, NULL, 0));
+    CuAssertIntEquals(tc, 1,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+    CuAssertPtrNotNull(tc, addOrderToBook(book, 4, HFTLOB_SELL, 2, 200.0));
+    CuAssertPtrNotNull(tc, addOrderToBook(book, 5, HFTLOB_SELL, 2, 190.0));
+    count = getLevelsSnapshot(book, HFTLOB_SELL, levels, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertDblEquals(tc, 190.0, levels[0].price, 0.0);
+    CuAssertDblEquals(tc, 200.0, levels[1].price, 0.0);
+    CuAssertIntEquals(tc, 2, (int)getLevelOrderSnapshots(
+        book, HFTLOB_SELL, 200.0, NULL, 0));
+    count = getLevelOrderSnapshots(book, HFTLOB_SELL, 200.0, orders, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertTrue(tc, orders[0].uid == 3 && orders[1].uid == 4);
+
+    /* Removing or moving the last order cleans up the old price level. */
+    CuAssertIntEquals(tc, 1, removeOrderFromBook(book, 3));
+    CuAssertIntEquals(tc, 1, (int)getLevelOrderSnapshots(
+        book, HFTLOB_SELL, 200.0, NULL, 0));
+    CuAssertIntEquals(tc, 1, replaceOrderInBook(book, 4, 2, 201.0));
+    CuAssertIntEquals(tc, 0, (int)getLevelOrderSnapshots(
+        book, HFTLOB_SELL, 200.0, NULL, 0));
+    count = getLevelsSnapshot(book, HFTLOB_SELL, levels, 4);
+    CuAssertIntEquals(tc, 2, (int)count);
+    CuAssertDblEquals(tc, 190.0, levels[0].price, 0.0);
+    CuAssertDblEquals(tc, 201.0, levels[1].price, 0.0);
+
+    CuAssertIntEquals(tc, 1, removeOrderFromBook(book, 2));
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_BUY, NULL, 0));
+    CuAssertIntEquals(tc, 2,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+    CuAssertIntEquals(tc, 1, removeOrderFromBook(book, 4));
+    CuAssertIntEquals(tc, 1,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+    CuAssertIntEquals(tc, 1, removeOrderFromBook(book, 5));
+    CuAssertIntEquals(tc, 0,
+                      (int)getLevelsSnapshot(book, HFTLOB_SELL, NULL, 0));
+
+    freeBook(book);
+}
+
+void
 TestBookRotationsKeepParentLinks(CuTest *tc){
     /* Ascending prices force repeated rotations involving subtrees. */
     Book *book = createBook();
@@ -1483,6 +1671,8 @@ CuSuite* HFTLobGetSuite(void){
     SUITE_ADD_TEST(suite, TestBookRejectsInvalidOrders);
     SUITE_ADD_TEST(suite, TestBookRemove);
     SUITE_ADD_TEST(suite, TestBookReplace);
+    SUITE_ADD_TEST(suite, TestBookReplaceOnSide);
+    SUITE_ADD_TEST(suite, TestBookSnapshotsUseMaintainedCounts);
     SUITE_ADD_TEST(suite, TestBookRotationsKeepParentLinks);
     SUITE_ADD_TEST(suite, TestBookExecuteBuy);
     SUITE_ADD_TEST(suite, TestBookExecuteSell);
